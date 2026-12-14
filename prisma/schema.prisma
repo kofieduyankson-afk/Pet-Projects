@@ -1,0 +1,680 @@
+// Crumpet — Prisma 7 schema (PostgreSQL)
+//
+// Conventions
+//  - Models PascalCase, fields camelCase, enums SCREAMING_SNAKE_CASE.
+//  - String cuid() primary keys (safe to use directly as @xyflow/react node/edge ids).
+//  - Workspace isolation: Workspace-level roots (Project, Person, Department,
+//    Relationship, ActivityLog) carry workspaceId. Children (Task, Milestone, Note,
+//    Board, ...) inherit the workspace through their project.
+//  - Some constraints cannot be expressed in Prisma (CHECKs, partial unique indexes).
+//    They live in prisma/constraints.sql and are appended to the init migration.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  // The connection URL is NOT set here in Prisma 7. See prisma.config.ts.
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+/// Lets the same codebase run as the gossip-tracker test app or the project-management product.
+/// The database shape is identical; only UI vocabulary/features change. Remove after rebrand if unneeded.
+enum WorkspaceMode {
+  PROJECT_MANAGEMENT
+  GOSSIP_TRACKER
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+enum EmploymentType {
+  EMPLOYER
+  PART_TIME
+  FULL_TIME
+  INTERN
+  NSP
+  CONTRACTOR
+  SAINT
+  ASHAWO
+  NORMAL
+  DELUSIONAL
+  MENTALLY_INEPT
+  SPAWN_OF_SATAN
+  PROBLEMATIC
+  WEIRD
+  DRAMATIC
+  YAPPERS
+  HYPOCRITE
+  HOLY_CO
+  PICK_ME
+  FRAUDSTER
+  BROKE
+  IMPOTENT
+  OTHER
+}
+
+enum ProjectStatus {
+  PLANNING
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+  ARCHIVED
+}
+
+enum ProjectMemberRole {
+  LEAD
+  CONTRIBUTOR
+  STAKEHOLDER
+  OBSERVER
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  BLOCKED
+  DONE
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum MilestoneStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  MISSED
+}
+
+/// Entities that can be endpoints of a Relationship.
+enum EntityType {
+  PERSON
+  PROJECT
+  TASK
+  MILESTONE
+}
+
+enum RelationshipType {
+  REPORTS_TO
+  WORKS_WITH
+  RESPONSIBLE_FOR
+  SUPPORTS
+  RELATED_TO
+  CUSTOM
+}
+
+/// Entities that can be drawn as cards on a board.
+enum BoardType {
+  RELATIONSHIP_MAP
+  TIMELINE
+  FREEFORM
+}
+
+enum BoardNodeType {
+  PERSON
+  TASK
+  MILESTONE
+}
+
+enum EdgeLineType {
+  BEZIER
+  STRAIGHT
+  STEP
+  SMOOTH_STEP
+}
+
+enum ActivityEntityType {
+  WORKSPACE
+  PROJECT
+  PERSON
+  TASK
+  MILESTONE
+  NOTE
+  RELATIONSHIP
+  BOARD
+}
+
+enum ActivityAction {
+  CREATED
+  UPDATED
+  DELETED
+  STATUS_CHANGED
+  COMPLETED
+  MEMBER_ADDED
+  MEMBER_REMOVED
+}
+
+// ─────────────────── Accounts, workspaces, membership ───────────────────
+
+/// An application login. Distinct from Person (see Person.userId).
+model User {
+  id              String    @id @default(cuid())
+  email           String    @unique
+  emailVerifiedAt DateTime?
+  passwordHash    String?
+  name            String?
+  image           String?
+  theme           String    @default("EMBER")
+  lastLoginAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  memberships WorkspaceMember[]
+  people      Person[]
+  notes       Note[]
+  activities  ActivityLog[]
+
+  boardNotes     BoardNote[]
+  boardRevisions BoardRevision[] @relation("BoardRevisionAuthor")
+}
+
+model Workspace {
+  id        String        @id @default(cuid())
+  name      String
+  slug      String        @unique
+  mode      WorkspaceMode @default(PROJECT_MANAGEMENT)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  members       WorkspaceMember[]
+  departments   Department[]
+  people        Person[]
+  projects      Project[]
+  relationships Relationship[]
+  activities    ActivityLog[]
+}
+
+model WorkspaceMember {
+  workspaceId String
+  userId      String
+  role        WorkspaceRole @default(MEMBER)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, userId])
+  @@index([userId])
+}
+
+model Department {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  description String?
+  color       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  people    Person[]
+
+  @@unique([workspaceId, name])
+}
+
+// ─────────────────────────────── People ───────────────────────────────
+
+/// Someone who appears in projects. NOT necessarily an app user.
+model Person {
+  id             String          @id @default(cuid())
+  workspaceId    String
+  departmentId   String?
+  userId         String? // set only when this person is also an app user
+  name           String
+  alias          String? // nickname / known-as
+  jobTitle       String?
+  email          String?
+  phone          String?
+  bio            String?
+  avatarUrl      String?
+  skills         String[]
+  employmentType EmploymentType?
+  archivedAt     DateTime? // archive instead of delete to keep history
+  metadata       Json? // mode-specific extras, validated in app code
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  workspace  Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  user       User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  projectMemberships    ProjectMember[]
+  assignedTasks         Task[]
+  notes                 Note[]
+  boardNodes            BoardNode[]
+  outgoingRelationships Relationship[]  @relation("RelationshipSourcePerson")
+  incomingRelationships Relationship[]  @relation("RelationshipTargetPerson")
+
+  @@unique([workspaceId, email])
+  @@unique([workspaceId, userId])
+  @@index([workspaceId, archivedAt])
+  @@index([workspaceId, name])
+  @@index([departmentId])
+}
+
+// ────────────────────────────── Projects ──────────────────────────────
+
+model Project {
+  id          String        @id @default(cuid())
+  workspaceId String
+  name        String
+  description String?
+  objectives  String?
+  status      ProjectStatus @default(PLANNING)
+  startDate   DateTime?
+  endDate     DateTime?
+  color       String? // visual styling
+  icon        String?
+  metadata    Json?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  members     ProjectMember[]
+  tasks       Task[]
+  milestones  Milestone[]
+  notes       Note[]
+  boards      Board[]
+  boardAssets BoardAsset[]
+  activities  ActivityLog[]
+
+  outgoingRelationships Relationship[] @relation("RelationshipSourceProject")
+  incomingRelationships Relationship[] @relation("RelationshipTargetProject")
+
+  @@index([workspaceId, status])
+  @@index([workspaceId, updatedAt])
+  @@index([workspaceId, name])
+}
+
+/// A Person's participation in a Project.
+model ProjectMember {
+  projectId String
+  personId  String
+  role      ProjectMemberRole @default(CONTRIBUTOR)
+  title     String? // free-text label, e.g. "Designer" (or "Source" in gossip mode)
+  createdAt DateTime          @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  person  Person  @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@id([projectId, personId])
+  @@index([personId])
+}
+
+// ─────────────────────── Tasks and milestones ───────────────────────
+
+model Task {
+  id          String       @id @default(cuid())
+  projectId   String
+  assigneeId  String?
+  title       String
+  description String?
+  status      TaskStatus   @default(TODO)
+  priority    TaskPriority @default(MEDIUM)
+  startDate   DateTime?
+  dueDate     DateTime?
+  completedAt DateTime?
+  position    Float        @default(0) // midpoint insertion for drag-reorder
+  metadata    Json?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  project  Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assignee Person? @relation(fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  prerequisites TaskDependency[] @relation("DependentTask") // rows where this task depends on another
+  dependents    TaskDependency[] @relation("PrerequisiteTask") // rows where another task depends on this
+  notes         Note[]
+  boardNodes    BoardNode[]
+
+  outgoingRelationships Relationship[] @relation("RelationshipSourceTask")
+  incomingRelationships Relationship[] @relation("RelationshipTargetTask")
+
+  @@index([projectId, status, position])
+  @@index([projectId, dueDate])
+  @@index([assigneeId, status])
+}
+
+/// "taskId depends on dependsOnTaskId" (dependsOnTaskId must finish first).
+model TaskDependency {
+  id              String   @id @default(cuid())
+  taskId          String
+  dependsOnTaskId String
+  createdAt       DateTime @default(now())
+
+  task          Task        @relation("DependentTask", fields: [taskId], references: [id], onDelete: Cascade)
+  dependsOnTask Task        @relation("PrerequisiteTask", fields: [dependsOnTaskId], references: [id], onDelete: Cascade)
+  boardEdges    BoardEdge[]
+
+  @@unique([taskId, dependsOnTaskId])
+  @@index([dependsOnTaskId])
+}
+
+model Milestone {
+  id          String          @id @default(cuid())
+  projectId   String
+  title       String
+  description String?
+  status      MilestoneStatus @default(PENDING)
+  dueDate     DateTime?
+  completedAt DateTime?
+  position    Float           @default(0)
+  metadata    Json?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  project    Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  boardNodes BoardNode[]
+
+  outgoingRelationships Relationship[] @relation("RelationshipSourceMilestone")
+  incomingRelationships Relationship[] @relation("RelationshipTargetMilestone")
+
+  @@index([projectId, position])
+  @@index([projectId, dueDate])
+}
+
+// ──────────────────────────── Notes ────────────────────────────
+
+model Note {
+  id        String   @id @default(cuid())
+  projectId String
+  authorId  String? // kept as null if the author's account is deleted
+  personId  String?
+  taskId    String?
+  title     String?
+  body      String
+  metadata  Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author  User?   @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  person  Person? @relation(fields: [personId], references: [id], onDelete: SetNull)
+  task    Task?   @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt])
+  @@index([personId])
+  @@index([taskId])
+  @@index([authorId])
+}
+
+// ─────────────────────────── Relationships ───────────────────────────
+
+/// Semantic, workspace-scoped link between two entities.
+/// "Exclusive arc": one typed nullable FK per entity kind per side, so every endpoint
+/// is a real foreign key. A CHECK in constraints.sql guarantees exactly one is set and
+/// that it matches sourceType/targetType.
+/// Task→Task prerequisites use TaskDependency, not this table.
+model Relationship {
+  id          String           @id @default(cuid())
+  workspaceId String
+  type        RelationshipType @default(RELATED_TO)
+  label       String?
+  description String?
+
+  sourceType        EntityType
+  sourcePersonId    String?
+  sourceProjectId   String?
+  sourceTaskId      String?
+  sourceMilestoneId String?
+
+  targetType        EntityType
+  targetPersonId    String?
+  targetProjectId   String?
+  targetTaskId      String?
+  targetMilestoneId String?
+
+  metadata  Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace       Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  sourcePerson    Person?    @relation("RelationshipSourcePerson", fields: [sourcePersonId], references: [id], onDelete: Cascade)
+  sourceProject   Project?   @relation("RelationshipSourceProject", fields: [sourceProjectId], references: [id], onDelete: Cascade)
+  sourceTask      Task?      @relation("RelationshipSourceTask", fields: [sourceTaskId], references: [id], onDelete: Cascade)
+  sourceMilestone Milestone? @relation("RelationshipSourceMilestone", fields: [sourceMilestoneId], references: [id], onDelete: Cascade)
+  targetPerson    Person?    @relation("RelationshipTargetPerson", fields: [targetPersonId], references: [id], onDelete: Cascade)
+  targetProject   Project?   @relation("RelationshipTargetProject", fields: [targetProjectId], references: [id], onDelete: Cascade)
+  targetTask      Task?      @relation("RelationshipTargetTask", fields: [targetTaskId], references: [id], onDelete: Cascade)
+  targetMilestone Milestone? @relation("RelationshipTargetMilestone", fields: [targetMilestoneId], references: [id], onDelete: Cascade)
+
+  boardEdges BoardEdge[]
+
+  @@index([workspaceId, type])
+  @@index([sourcePersonId])
+  @@index([sourceProjectId])
+  @@index([sourceTaskId])
+  @@index([sourceMilestoneId])
+  @@index([targetPersonId])
+  @@index([targetProjectId])
+  @@index([targetTaskId])
+  @@index([targetMilestoneId])
+}
+
+// ───────────────────── Investigation board (@xyflow/react) ─────────────────────
+
+/// One saved canvas. Viewport = xyflow's { x, y, zoom }.
+/// One saved canvas. Each project can have multiple independent boards.
+model Board {
+  id        String    @id @default(cuid())
+  projectId String
+  name      String    @default("Main board")
+  type      BoardType @default(RELATIONSHIP_MAP)
+  isDefault Boolean   @default(true)
+  viewportX Float     @default(0)
+  viewportY Float     @default(0)
+  zoom      Float     @default(1)
+  settings  Json?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  project         Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  nodes           BoardNode[]
+  edges           BoardEdge[]
+  assetPlacements BoardAssetPlacement[]
+  revisions       BoardRevision[]
+  notes           BoardNote[]
+
+  @@index([projectId])
+  @@index([projectId, type])
+}
+
+/// A card on a board. Holds layout only; content is read live from the referenced entity.
+model BoardNode {
+  id          String        @id @default(cuid()) // used as the xyflow node id
+  boardId     String
+  type        BoardNodeType
+  personId    String?
+  taskId      String?
+  milestoneId String?
+  positionX   Float         @default(0)
+  positionY   Float         @default(0)
+  width       Float?
+  height      Float?
+  zIndex      Int           @default(0)
+  style       Json? // card colour, collapsed state, etc.
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  board     Board      @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  person    Person?    @relation(fields: [personId], references: [id], onDelete: Cascade)
+  task      Task?      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  milestone Milestone? @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+
+  outgoingEdges BoardEdge[] @relation("EdgeSourceNode")
+  incomingEdges BoardEdge[] @relation("EdgeTargetNode")
+
+  @@unique([boardId, personId]) // an entity appears at most once per board
+  @@unique([boardId, taskId])
+  @@unique([boardId, milestoneId])
+  @@index([personId])
+  @@index([taskId])
+  @@index([milestoneId])
+}
+
+model BoardRevision {
+  id          String   @id @default(cuid())
+  boardId     String
+  version     Int
+  title       String?
+  summary     String?
+  snapshot    Json
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  board     Board       @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  createdBy User?       @relation("BoardRevisionAuthor", fields: [createdById], references: [id], onDelete: SetNull)
+  notes     BoardNote[]
+
+  @@unique([boardId, version])
+  @@index([boardId, createdAt(sort: Desc)])
+  @@index([createdById])
+}
+
+model BoardNote {
+  id         String   @id @default(cuid())
+  boardId    String
+  revisionId String?
+  authorId   String?
+  title      String?
+  body       String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  board    Board          @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  revision BoardRevision? @relation(fields: [revisionId], references: [id], onDelete: SetNull)
+  author   User?          @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([boardId, createdAt])
+  @@index([revisionId])
+}
+
+/// A line between two cards. Owns its visuals; may point at ONE semantic record.
+model BoardEdge {
+  id               String       @id @default(cuid()) // used as the xyflow edge id
+  boardId          String
+  sourceNodeId     String
+  targetNodeId     String
+  sourceHandle     String?
+  targetHandle     String?
+  relationshipId   String?
+  taskDependencyId String?
+  lineType         EdgeLineType @default(BEZIER)
+  label            String? // Board-specific display label; can override the semantic relationship label
+  color            String?
+  animated         Boolean      @default(false)
+  style            Json? // dash pattern, stroke width, markers
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  board          Board            @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  sourceNode     BoardNode        @relation("EdgeSourceNode", fields: [sourceNodeId], references: [id], onDelete: Cascade)
+  targetNode     BoardNode        @relation("EdgeTargetNode", fields: [targetNodeId], references: [id], onDelete: Cascade)
+  relationship   Relationship?    @relation(fields: [relationshipId], references: [id], onDelete: Cascade)
+  taskDependency TaskDependency?  @relation(fields: [taskDependencyId], references: [id], onDelete: Cascade)
+  assets         BoardEdgeAsset[]
+
+  @@unique([boardId, relationshipId])
+  @@unique([boardId, taskDependencyId])
+  @@index([sourceNodeId])
+  @@index([targetNodeId])
+  @@index([relationshipId])
+  @@index([taskDependencyId])
+}
+
+/// Project-scoped image/evidence metadata.
+/// The actual file is stored in private Cloudflare R2 storage.
+model BoardAsset {
+  id           String   @id @default(cuid())
+  projectId    String
+  storageKey   String   @unique
+  originalName String
+  contentType  String
+  size         Int
+  width        Int?
+  height       Int?
+  caption      String?
+  metadata     Json?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  project    Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  placements BoardAssetPlacement[]
+  edgeLinks  BoardEdgeAsset[]
+
+  @@index([projectId, createdAt])
+}
+
+/// Places an uploaded project asset onto a specific board.
+model BoardAssetPlacement {
+  id        String   @id @default(cuid())
+  boardId   String
+  assetId   String
+  positionX Float    @default(0)
+  positionY Float    @default(0)
+  width     Float?
+  height    Float?
+  zIndex    Int      @default(0)
+  caption   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  board Board      @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  asset BoardAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@unique([boardId, assetId])
+  @@index([assetId])
+}
+
+/// Links uploaded evidence to a specific board connection.
+model BoardEdgeAsset {
+  id          String   @id @default(cuid())
+  boardEdgeId String
+  assetId     String
+  createdAt   DateTime @default(now())
+
+  edge  BoardEdge  @relation(fields: [boardEdgeId], references: [id], onDelete: Cascade)
+  asset BoardAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@unique([boardEdgeId, assetId])
+  @@index([assetId])
+}
+
+// ───────────────────────────── Activity ─────────────────────────────
+
+/// Append-only history. entityId is intentionally NOT a foreign key so the record
+/// survives deletion of the thing it describes; `summary` keeps it readable.
+model ActivityLog {
+  id          String             @id @default(cuid())
+  workspaceId String
+  projectId   String?
+  actorId     String?
+  entityType  ActivityEntityType
+  entityId    String
+  action      ActivityAction
+  summary     String?
+  metadata    Json? // e.g. { from: "ACTIVE", to: "ON_HOLD" }
+  createdAt   DateTime           @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  project   Project?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  actor     User?     @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt(sort: Desc)])
+  @@index([projectId, createdAt(sort: Desc)])
+  @@index([actorId, createdAt(sort: Desc)])
+  @@index([workspaceId, entityType, entityId, createdAt(sort: Desc)])
+}
